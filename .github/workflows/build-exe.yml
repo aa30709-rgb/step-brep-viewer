@@ -41,8 +41,16 @@ jobs:
       - name: Generate sample_part.step & run B-Rep accuracy tests
         shell: pwsh
         run: |
-          python generate_sample.py
-          python test_app.py
+          python -c @"
+          import runpy, sys, traceback
+          try:
+              runpy.run_path('generate_sample.py', run_name='__main__')
+              runpy.run_path('test_app.py', run_name='__main__')
+          except BaseException as e:
+              tb = traceback.format_exc().replace('\r', '').replace('\n', '%0A')
+              print(f'::error::{tb}')
+              sys.exit(1)
+          "@
 
       - name: Build Windows executable with PyInstaller
         shell: pwsh
