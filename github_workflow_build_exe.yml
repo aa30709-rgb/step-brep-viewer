@@ -1,0 +1,80 @@
+name: Build Windows EXE (StepBRepViewer)
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (64-bit)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+          cache: "pip"
+
+      - name: Install dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Verify imports (PySide6, OCP, VTK)
+        shell: pwsh
+        run: |
+          python -c "import PySide6, OCP, vtk; print('PySide6:', PySide6.__version__, 'VTK:', vtk.vtkVersion.GetVTKVersion())"
+
+      - name: Generate sample_part.step & run B-Rep accuracy tests
+        shell: pwsh
+        run: |
+          python generate_sample.py
+          python test_app.py
+
+      - name: Build Windows executable with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller `
+            --noconfirm `
+            --clean `
+            --windowed `
+            --name "StepBRepViewer" `
+            --collect-all OCP `
+            --collect-all vtkmodules `
+            --hidden-import vtkmodules.qt.QVTKRenderWindowInteractor `
+            --hidden-import PySide6.QtCore `
+            --hidden-import PySide6.QtGui `
+            --hidden-import PySide6.QtWidgets `
+            main.py
+          Copy-Item sample_part.step -Destination dist\StepBRepViewer\sample_part.step
+
+      - name: Zip packaged application
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\StepBRepViewer\* -DestinationPath StepBRepViewer-win64.zip -Force
+          Get-Item StepBRepViewer-win64.zip | Select-Object Name, @{Name="SizeMB";Expression={[math]::Round($_.Length/1MB, 1)}}
+
+      - name: Publish to GitHub Releases (0 MB Actions Artifact quota used)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "latest"
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag StepBRepViewer-win64.zip --clobber
+          } else {
+            gh release create $tag StepBRepViewer-win64.zip `
+              --title "STEP 3D Viewer & B-Rep Measurer (Windows 64-bit)" `
+              --notes "Windows 10/11 開箱即用版本，解壓縮後執行 StepBRepViewer.exe 即可使用（內附 sample_part.step 測試模型）。"
+          }
