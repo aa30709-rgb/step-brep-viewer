@@ -139,14 +139,32 @@ def _get_label_name(label: Any, fallback: str) -> str:
 def _extract_color_from_label(
     color_tool: Any, label: Any
 ) -> Optional[Tuple[float, float, float]]:
-    """Query surface/general/curve color from an XCAF label."""
+    """Query surface/general/curve color from an XCAF label (compatible with OCP 7.7/7.8)."""
     from OCP.Quantity import Quantity_Color
-    from OCP.XCAFDoc import XCAFDoc_ColorCurv, XCAFDoc_ColorGen, XCAFDoc_ColorSurf
+    from OCP.XCAFDoc import (
+        XCAFDoc_ColorCurv,
+        XCAFDoc_ColorGen,
+        XCAFDoc_ColorSurf,
+        XCAFDoc_ColorTool,
+    )
 
     c = Quantity_Color()
-    for ctype in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
-        if color_tool.GetColor(label, ctype, c):
+    # Direct color label (2-arg static overload in OCCT)
+    try:
+        if XCAFDoc_ColorTool.GetColor_s(label, c):
             return (float(c.Red()), float(c.Green()), float(c.Blue()))
+    except Exception:
+        pass
+
+    # Shape label color lookup via shape tool or 3-arg overload if exposed
+    for ctype in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+        try:
+            if color_tool.GetColor(label, ctype, c):
+                return (float(c.Red()), float(c.Green()), float(c.Blue()))
+        except TypeError:
+            break
+        except Exception:
+            pass
     return None
 
 
