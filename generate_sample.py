@@ -128,5 +128,9 @@ def build_sample_step(output_path: str = "sample_part.step") -> str:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = build_sample_step(os.path.join(os.path.dirname(__file__), "sample_part.step"))
-    print(f"已產生測試 STEP 檔案: {out}")
+    print(f"Generated sample STEP file: {out}")
