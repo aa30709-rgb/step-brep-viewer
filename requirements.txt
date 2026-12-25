@@ -1,0 +1,4 @@
+# Windows 10/11 + Python 3.11 (64-bit) — pure wheel installs, no C++ compiler needed
+PySide6>=6.6.0,<6.9.0
+cadquery-ocp>=7.7.2,<7.9.0
+vtk>=9.3.0,<9.5.0
