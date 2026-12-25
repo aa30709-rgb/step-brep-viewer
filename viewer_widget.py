@@ -78,17 +78,29 @@ def _build_edge_polydata_from_points(
 
 
 def _build_face_polydata(face_rec: FaceRecord) -> vtk.vtkPolyData:
-    pts = vtk.vtkPoints()
-    for x, y, z in face_rec.vertices:
-        pts.InsertNextPoint(x, y, z)
-    polys = vtk.vtkCellArray()
-    for i1, i2, i3 in face_rec.triangles:
-        tri = vtk.vtkTriangle()
-        tri.GetPointIds().SetId(0, i1)
-        tri.GetPointIds().SetId(1, i2)
-        tri.GetPointIds().SetId(2, i3)
-        polys.InsertNextCell(tri)
+    import numpy as np
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+
     pd = vtk.vtkPolyData()
+    if face_rec.vertices is None or face_rec.triangles is None:
+        return pd
+    verts = np.ascontiguousarray(face_rec.vertices, dtype=np.float32)
+    tris = np.ascontiguousarray(face_rec.triangles, dtype=np.int64)
+    if verts.size == 0 or tris.size == 0:
+        return pd
+
+    pts = vtk.vtkPoints()
+    pts.SetData(numpy_to_vtk(verts, deep=1))
+
+    conn = np.ascontiguousarray(tris.ravel(), dtype=np.int64)
+    n_tris = conn.size // 3
+    offsets = np.arange(0, 3 * n_tris + 1, 3, dtype=np.int64)
+    polys = vtk.vtkCellArray()
+    polys.SetData(
+        numpy_to_vtkIdTypeArray(offsets, deep=1),
+        numpy_to_vtkIdTypeArray(conn, deep=1),
+    )
+
     pd.SetPoints(pts)
     pd.SetPolys(polys)
     return pd
@@ -836,7 +848,13 @@ class CADViewerWidget(QWidget):
         else:
             self._hover_edge_actor.VisibilityOff()
             rec = self._model.faces_by_id.get(eid)
-            if rec is not None and rec.vertices and rec.triangles:
+            if (
+                rec is not None
+                and rec.vertices is not None
+                and rec.triangles is not None
+                and len(rec.vertices) > 0
+                and len(rec.triangles) > 0
+            ):
                 face_pd = _build_face_polydata(rec)
                 self._hover_face_mapper.SetInputData(face_pd)
                 self._hover_face_actor.VisibilityOn()
@@ -894,7 +912,7 @@ class CADViewerWidget(QWidget):
                 self._anchor_actor.VisibilityOn()
         else:
             rec = self._model.faces_by_id.get(geom.entity_id)
-            if rec is not None and rec.vertices:
+            if rec is not None and rec.vertices is not None and len(rec.vertices) > 0:
                 self._anchor_mapper.SetInputData(_build_face_polydata(rec))
                 self._anchor_actor.GetProperty().SetOpacity(0.50)
                 self._anchor_actor.VisibilityOn()

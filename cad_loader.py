@@ -22,8 +22,8 @@ class FaceRecord:
     part_name: str
     shape: Any  # OCP.TopoDS.TopoDS_Face
     color: Tuple[float, float, float]
-    vertices: List[Tuple[float, float, float]] = field(default_factory=list)
-    triangles: List[Tuple[int, int, int]] = field(default_factory=list)
+    vertices: Any = None  # np.ndarray shape (N, 3) float32
+    triangles: Any = None  # np.ndarray shape (M, 3) int64
     boundary_edge_ids: List[int] = field(default_factory=list)
 
 
@@ -231,8 +231,10 @@ def _build_part_vtk_geometry(
     faces_by_id: Dict[int, FaceRecord],
     edges_by_id: Dict[int, EdgeRecord],
 ) -> None:
-    """Tessellate a leaf part shape, index all B-Rep faces/edges, and build VTK polydata."""
+    """Tessellate a leaf part shape, index all B-Rep faces/edges, and batch-build VTK polydata via NumPy."""
+    import numpy as np
     import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
@@ -254,10 +256,9 @@ def _build_part_vtk_geometry(
 
     local_edge_index_to_global: Dict[int, int] = {}
 
-    edge_vtk_points = vtk.vtkPoints()
-    edge_vtk_lines = vtk.vtkCellArray()
-    edge_id_array = vtk.vtkIntArray()
-    edge_id_array.SetName("EdgeId")
+    edge_pts_chunks: List[np.ndarray] = []
+    edge_conn_chunks: List[np.ndarray] = []
+    edge_id_chunks: List[np.ndarray] = []
 
     edge_pt_cursor = 0
     for idx in range(1, edge_map.Extent() + 1):
@@ -266,7 +267,8 @@ def _build_part_vtk_geometry(
             continue
 
         pts = _sample_edge_points(edge, linear_deflection)
-        if len(pts) < 2:
+        n_pts = len(pts)
+        if n_pts < 2:
             continue
 
         gid = next_edge_id[0]
@@ -283,36 +285,53 @@ def _build_part_vtk_geometry(
         edges_by_id[gid] = rec
         part.edge_ids.append(gid)
 
-        # Insert polyline points and individual line segments so picking returns exact EdgeId
-        start_pt_idx = edge_pt_cursor
-        for px, py, pz in pts:
-            edge_vtk_points.InsertNextPoint(px, py, pz)
-            edge_pt_cursor += 1
+        pts_arr = np.asarray(pts, dtype=np.float32)
+        n_segs = n_pts - 1
+        seg_starts = np.arange(edge_pt_cursor, edge_pt_cursor + n_segs, dtype=np.int64)
+        seg_conn = np.column_stack((seg_starts, seg_starts + 1))
 
-        for seg in range(len(pts) - 1):
-            line = vtk.vtkLine()
-            line.GetPointIds().SetId(0, start_pt_idx + seg)
-            line.GetPointIds().SetId(1, start_pt_idx + seg + 1)
-            edge_vtk_lines.InsertNextCell(line)
-            edge_id_array.InsertNextValue(gid)
+        edge_pts_chunks.append(pts_arr)
+        edge_conn_chunks.append(seg_conn)
+        edge_id_chunks.append(np.full(n_segs, gid, dtype=np.int32))
+        edge_pt_cursor += n_pts
 
     edge_poly = vtk.vtkPolyData()
-    edge_poly.SetPoints(edge_vtk_points)
-    edge_poly.SetLines(edge_vtk_lines)
-    edge_poly.GetCellData().AddArray(edge_id_array)
+    if edge_pts_chunks:
+        all_edge_pts = np.ascontiguousarray(np.vstack(edge_pts_chunks), dtype=np.float32)
+        all_edge_conn = np.ascontiguousarray(
+            np.vstack(edge_conn_chunks).ravel(), dtype=np.int64
+        )
+        n_lines = all_edge_conn.size // 2
+        edge_offsets = np.arange(0, 2 * n_lines + 1, 2, dtype=np.int64)
+        all_edge_ids = np.ascontiguousarray(
+            np.concatenate(edge_id_chunks), dtype=np.int32
+        )
+
+        edge_vtk_points = vtk.vtkPoints()
+        edge_vtk_points.SetData(numpy_to_vtk(all_edge_pts, deep=1))
+
+        edge_vtk_lines = vtk.vtkCellArray()
+        edge_vtk_lines.SetData(
+            numpy_to_vtkIdTypeArray(edge_offsets, deep=1),
+            numpy_to_vtkIdTypeArray(all_edge_conn, deep=1),
+        )
+
+        edge_id_array = numpy_to_vtk(all_edge_ids, deep=1, array_type=vtk.VTK_INT)
+        edge_id_array.SetName("EdgeId")
+
+        edge_poly.SetPoints(edge_vtk_points)
+        edge_poly.SetLines(edge_vtk_lines)
+        edge_poly.GetCellData().AddArray(edge_id_array)
     part.edge_polydata = edge_poly
 
-    # 2. Index all unique faces in this part and build face mesh
+    # 2. Index all unique faces in this part and batch-build face mesh via NumPy
     face_map = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
 
-    face_vtk_points = vtk.vtkPoints()
-    face_vtk_polys = vtk.vtkCellArray()
-    face_id_array = vtk.vtkIntArray()
-    face_id_array.SetName("FaceId")
-    face_color_array = vtk.vtkUnsignedCharArray()
-    face_color_array.SetName("Colors")
-    face_color_array.SetNumberOfComponents(3)
+    face_pts_chunks: List[np.ndarray] = []
+    face_conn_chunks: List[np.ndarray] = []
+    face_id_chunks: List[np.ndarray] = []
+    face_color_chunks: List[np.ndarray] = []
 
     pt_offset = 0
     for idx in range(1, face_map.Extent() + 1):
@@ -341,30 +360,31 @@ def _build_part_vtk_geometry(
         gid = next_face_id[0]
         next_face_id[0] += 1
 
-        local_verts: List[Tuple[float, float, float]] = []
+        local_verts = np.empty((n_nodes, 3), dtype=np.float32)
         for k in range(1, n_nodes + 1):
             p = triangulation.Node(k).Transformed(trsf)
-            xyz = (p.X(), p.Y(), p.Z())
-            local_verts.append(xyz)
-            face_vtk_points.InsertNextPoint(xyz)
+            local_verts[k - 1, 0] = p.X()
+            local_verts[k - 1, 1] = p.Y()
+            local_verts[k - 1, 2] = p.Z()
 
-        local_tris: List[Tuple[int, int, int]] = []
+        local_tris = np.empty((n_tris, 3), dtype=np.int64)
         for t in range(1, n_tris + 1):
-            tri = triangulation.Triangle(t)
-            n1, n2, n3 = tri.Get()
-            # Convert 1-based OCCT indices to 0-based
-            i1, i2, i3 = n1 - 1, n2 - 1, n3 - 1
+            n1, n2, n3 = triangulation.Triangle(t).Get()
             if reversed_orient:
-                i2, i3 = i3, i2
-            local_tris.append((i1, i2, i3))
+                local_tris[t - 1, 0] = n1 - 1
+                local_tris[t - 1, 1] = n3 - 1
+                local_tris[t - 1, 2] = n2 - 1
+            else:
+                local_tris[t - 1, 0] = n1 - 1
+                local_tris[t - 1, 1] = n2 - 1
+                local_tris[t - 1, 2] = n3 - 1
 
-            vtk_tri = vtk.vtkTriangle()
-            vtk_tri.GetPointIds().SetId(0, pt_offset + i1)
-            vtk_tri.GetPointIds().SetId(1, pt_offset + i2)
-            vtk_tri.GetPointIds().SetId(2, pt_offset + i3)
-            face_vtk_polys.InsertNextCell(vtk_tri)
-            face_id_array.InsertNextValue(gid)
-            face_color_array.InsertNextTuple3(r_u8, g_u8, b_u8)
+        face_pts_chunks.append(local_verts)
+        face_conn_chunks.append(local_tris + pt_offset)
+        face_id_chunks.append(np.full(n_tris, gid, dtype=np.int32))
+        face_color_chunks.append(
+            np.broadcast_to(np.array([r_u8, g_u8, b_u8], dtype=np.uint8), (n_tris, 3))
+        )
 
         pt_offset += n_nodes
 
@@ -392,23 +412,55 @@ def _build_part_vtk_geometry(
         part.face_ids.append(gid)
 
     face_poly = vtk.vtkPolyData()
-    face_poly.SetPoints(face_vtk_points)
-    face_poly.SetPolys(face_vtk_polys)
-    face_poly.GetCellData().AddArray(face_id_array)
-    face_poly.GetCellData().SetScalars(face_color_array)
+    if face_pts_chunks:
+        all_face_pts = np.ascontiguousarray(np.vstack(face_pts_chunks), dtype=np.float32)
+        all_face_conn = np.ascontiguousarray(
+            np.vstack(face_conn_chunks).ravel(), dtype=np.int64
+        )
+        n_total_tris = all_face_conn.size // 3
+        face_offsets = np.arange(0, 3 * n_total_tris + 1, 3, dtype=np.int64)
+        all_face_ids = np.ascontiguousarray(
+            np.concatenate(face_id_chunks), dtype=np.int32
+        )
+        all_face_colors = np.ascontiguousarray(
+            np.vstack(face_color_chunks), dtype=np.uint8
+        )
 
-    # Compute smooth normals per face (splitting sharp edges for crisp CAD shading)
-    normals = vtk.vtkPolyDataNormals()
-    normals.SetInputData(face_poly)
-    normals.ComputePointNormalsOn()
-    normals.ComputeCellNormalsOff()
-    normals.SplittingOn()
-    normals.SetFeatureAngle(35.0)
-    normals.ConsistencyOn()
-    normals.AutoOrientNormalsOff()
-    normals.Update()
+        face_vtk_points = vtk.vtkPoints()
+        face_vtk_points.SetData(numpy_to_vtk(all_face_pts, deep=1))
 
-    part.face_polydata = normals.GetOutput()
+        face_vtk_polys = vtk.vtkCellArray()
+        face_vtk_polys.SetData(
+            numpy_to_vtkIdTypeArray(face_offsets, deep=1),
+            numpy_to_vtkIdTypeArray(all_face_conn, deep=1),
+        )
+
+        face_id_array = numpy_to_vtk(all_face_ids, deep=1, array_type=vtk.VTK_INT)
+        face_id_array.SetName("FaceId")
+
+        face_color_array = numpy_to_vtk(
+            all_face_colors, deep=1, array_type=vtk.VTK_UNSIGNED_CHAR
+        )
+        face_color_array.SetName("Colors")
+
+        face_poly.SetPoints(face_vtk_points)
+        face_poly.SetPolys(face_vtk_polys)
+        face_poly.GetCellData().AddArray(face_id_array)
+        face_poly.GetCellData().SetScalars(face_color_array)
+
+        # Compute smooth normals per face (splitting sharp edges for crisp CAD shading)
+        normals = vtk.vtkPolyDataNormals()
+        normals.SetInputData(face_poly)
+        normals.ComputePointNormalsOn()
+        normals.ComputeCellNormalsOff()
+        normals.SplittingOn()
+        normals.SetFeatureAngle(35.0)
+        normals.ConsistencyOn()
+        normals.AutoOrientNormalsOff()
+        normals.Update()
+        part.face_polydata = normals.GetOutput()
+    else:
+        part.face_polydata = face_poly
 
 
 def load_step_file(
