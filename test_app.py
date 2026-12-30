@@ -53,6 +53,12 @@ def test_brep_accuracy() -> None:
         if os.path.exists(zh_step_path):
             os.remove(zh_step_path)
 
+    # Regression test: null TDF_Label & unnamed labels must never Access Violation
+    from OCP.TDF import TDF_Label
+    from cad_loader import _get_label_name
+
+    assert _get_label_name(TDF_Label(), "fallback") == "fallback"
+
     model = load_step_file(step_path, build_vtk=True)
     dx, dy, dz = model.overall_dimensions
     assert math.isclose(dx, SAMPLE_PARAMS["block_x"], abs_tol=1e-3), f"X={dx}"

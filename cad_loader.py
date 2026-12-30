@@ -131,14 +131,25 @@ def _merge_bboxes(
 
 
 def _get_label_name(label: Any, fallback: str) -> str:
-    """Extract UTF-8 name from an XCAF TDF_Label."""
+    """Safely extract UTF-8 name from an XCAF TDF_Label without unsafe out-param handles."""
     from OCP.TDataStd import TDataStd_Name
+    from OCP.TDF import TDF_AttributeIterator
 
-    name_attr = TDataStd_Name()
-    if label.FindAttribute(TDataStd_Name.GetID_s(), name_attr):
-        text = name_attr.Get().ToExtString().strip()
-        if text:
-            return text
+    if label is None or label.IsNull():
+        return fallback
+    try:
+        it = TDF_AttributeIterator(label)
+        while it.More():
+            attr = it.Value()
+            if isinstance(attr, TDataStd_Name):
+                ext_str = attr.Get()
+                if ext_str is not None:
+                    text = ext_str.ToExtString().strip()
+                    if text:
+                        return text
+            it.Next()
+    except Exception:
+        pass
     return fallback
 
 
@@ -667,7 +678,7 @@ def load_step_file(
             inherited_color: Tuple[float, float, float],
             depth: int = 0,
         ) -> Optional[PartNode]:
-            if depth > 64:
+            if label is None or label.IsNull() or depth > 64:
                 return None
 
             instance_name = _get_label_name(label, "")
@@ -682,7 +693,10 @@ def load_step_file(
             target_label = label
             if shape_tool.IsReference_s(label):
                 ref_label = TDF_Label()
-                if shape_tool.GetReferredShape_s(label, ref_label):
+                if (
+                    shape_tool.GetReferredShape_s(label, ref_label)
+                    and not ref_label.IsNull()
+                ):
                     target_label = ref_label
 
             ref_name = _get_label_name(target_label, f"Part_{next_node_id[0]}")
