@@ -883,7 +883,54 @@ class MainWindow(QMainWindow):
         self._status_label.setText(f"已複製 {len(self._measurements)} 筆精準量測結果到剪貼簿。")
 
 
+def _setup_crash_logging() -> str:
+    """Enable faulthandler and global exception logging to crash_log.txt next to the app."""
+    import faulthandler
+    import tempfile
+    import traceback
+
+    base_dir = (
+        os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__))
+    )
+    log_path = os.path.join(base_dir, "crash_log.txt")
+    try:
+        fh = open(log_path, "a", encoding="utf-8", errors="replace")
+    except Exception:
+        log_path = os.path.join(tempfile.gettempdir(), "StepBRepViewer_crash_log.txt")
+        fh = open(log_path, "a", encoding="utf-8", errors="replace")
+
+    try:
+        faulthandler.enable(file=fh, all_threads=True)
+    except Exception:
+        pass
+
+    def _excepthook(exc_type, exc_value, exc_tb) -> None:
+        tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        try:
+            fh.write("\n=== Unhandled Python Exception ===\n")
+            fh.write(tb_text)
+            fh.flush()
+        except Exception:
+            pass
+        try:
+            QMessageBox.critical(
+                None,
+                "程式發生未預期錯誤",
+                f"錯誤資訊已記錄至：\n{log_path}\n\n{exc_type.__name__}: {exc_value}",
+            )
+        except Exception:
+            pass
+
+    sys.excepthook = _excepthook
+    # Keep file handle alive for process lifetime
+    _setup_crash_logging._fh = fh  # type: ignore[attr-defined]
+    return log_path
+
+
 def main() -> int:
+    _setup_crash_logging()
     app = QApplication(sys.argv)
     app.setApplicationName("STEP 3D Viewer & B-Rep Precision Measurer")
     initial_file = sys.argv[1] if len(sys.argv) > 1 else None

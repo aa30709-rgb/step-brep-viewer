@@ -416,17 +416,38 @@ class CADViewerWidget(QWidget):
     # ------------------------------------------------------------------
     def set_model(self, model: LoadedModel) -> None:
         """Clear previous scene and render all parts of the loaded STEP model."""
+        from cad_loader import build_vtk_polydata_for_model
+
         self.clear_scene()
         self._model = model
+        # Always construct VTK PolyData on the Qt GUI main thread for full thread safety
+        build_vtk_polydata_for_model(model)
 
         for part_id, part in model.parts_by_id.items():
-            if part.is_assembly or part.face_polydata is None:
+            if part.is_assembly:
                 continue
 
+            has_faces = (
+                part.face_polydata is not None
+                and part.face_polydata.GetNumberOfCells() > 0
+            )
+            has_edges = (
+                part.edge_polydata is not None
+                and part.edge_polydata.GetNumberOfCells() > 0
+            )
+            if not has_faces and not has_edges:
+                continue
+
+            face_pd = part.face_polydata if has_faces else vtk.vtkPolyData()
+            edge_pd = part.edge_polydata if has_edges else vtk.vtkPolyData()
+
             face_mapper = vtk.vtkPolyDataMapper()
-            face_mapper.SetInputData(part.face_polydata)
-            face_mapper.SetScalarModeToUseCellData()
-            face_mapper.ScalarVisibilityOn()
+            face_mapper.SetInputData(face_pd)
+            if has_faces:
+                face_mapper.SetScalarModeToUseCellData()
+                face_mapper.ScalarVisibilityOn()
+            else:
+                face_mapper.ScalarVisibilityOff()
             face_mapper.SetResolveCoincidentTopologyToPolygonOffset()
             face_mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(1.0, 1.0)
 
@@ -439,7 +460,7 @@ class CADViewerWidget(QWidget):
             fp.SetSpecularPower(28.0)
 
             edge_mapper = vtk.vtkPolyDataMapper()
-            edge_mapper.SetInputData(part.edge_polydata)
+            edge_mapper.SetInputData(edge_pd)
             edge_mapper.ScalarVisibilityOff()
             edge_mapper.SetResolveCoincidentTopologyToPolygonOffset()
             edge_mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1.0, -1.0)

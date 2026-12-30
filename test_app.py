@@ -41,7 +41,19 @@ def test_brep_accuracy() -> None:
     build_sample_step(step_path)
     assert os.path.isfile(step_path), "sample_part.step 未產生"
 
-    model = load_step_file(step_path)
+    # Also verify non-ASCII / Chinese file path loading on Windows
+    import shutil
+
+    zh_step_path = os.path.join(HERE, "測試零件_中文路徑.step")
+    shutil.copy2(step_path, zh_step_path)
+    try:
+        zh_model = load_step_file(zh_step_path, build_vtk=True)
+        assert len(zh_model.faces_by_id) > 0, "中文路徑 STEP 載入失敗"
+    finally:
+        if os.path.exists(zh_step_path):
+            os.remove(zh_step_path)
+
+    model = load_step_file(step_path, build_vtk=True)
     dx, dy, dz = model.overall_dimensions
     assert math.isclose(dx, SAMPLE_PARAMS["block_x"], abs_tol=1e-3), f"X={dx}"
     assert math.isclose(dy, SAMPLE_PARAMS["block_y"], abs_tol=1e-3), f"Y={dy}"
